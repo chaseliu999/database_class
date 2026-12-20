@@ -35,7 +35,14 @@ _AGE_DSN = dict(
 
 
 def _query_age_sync(name: str, limit: int) -> dict:
-    """Run both CO_OCCURS and SUBSTITUTES_FOR Cypher queries synchronously."""
+    """Run both CO_OCCURS and SUBSTITUTES_FOR Cypher queries synchronously.
+
+    A fresh psycopg2 connection is opened for every call because LOAD 'age' is
+    session-scoped in PostgreSQL. Sharing an AGE connection with the main async
+    pool would require loading the extension on every pooled connection, which
+    is fragile. The overhead of one extra connection per graph request is
+    acceptable given how infrequently these queries run.
+    """
     import psycopg2
 
     conn = psycopg2.connect(**_AGE_DSN)
@@ -47,8 +54,15 @@ def _query_age_sync(name: str, limit: int) -> dict:
             cur.execute("LOAD 'age'")
             cur.execute("SET search_path = ag_catalog, public")
 
-            # CO_OCCURS (undirected MATCH — works in AGE even though edges are directed)
+            # AGE's cypher() function does not support standard psycopg2
+            # parameterized queries (%s) inside the Cypher string itself.
+            # Values must be interpolated as literals. Single quotes in the
+            # ingredient name are escaped manually to prevent syntax errors.
+            # (A production system would need stricter sanitization here.)
             safe = name.replace("'", "\\'")
+
+            # CO_OCCURS: undirected match — AGE stores edges as directed but
+            # the dash-dash pattern (-[r]-) matches in either direction.
             cur.execute(f"""
                 SELECT * FROM cypher('{GRAPH}', $$
                     MATCH (a:Ingredient {{name: '{safe}'}})-[r:CO_OCCURS]-(b:Ingredient)

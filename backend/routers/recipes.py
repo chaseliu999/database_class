@@ -58,9 +58,10 @@ async def search_recipes(
     is_guest = role == "guest"
     col_list = _GUEST_COLS if is_guest else _FULL_COLS
 
-    # Build SQL parts; params must be ordered by their appearance in the SQL text:
-    #   SELECT extras → JOINs → WHERE → ORDER BY → LIMIT/OFFSET
-
+    # SQL is built dynamically because the query shape changes depending on which
+    # filters are active. psycopg3 uses positional %s placeholders, so params
+    # must be collected in the exact order they appear left-to-right in the
+    # final SQL string: SELECT extras → JOIN → WHERE → ORDER BY → LIMIT/OFFSET.
     select_extra_sql = ""
     select_extra_params: list = []
 
@@ -70,26 +71,31 @@ async def search_recipes(
     where_parts: list[str] = []
     where_params: list = []
 
-    order_sql = "r.recipe_id"           # default sort
+    order_sql = "r.recipe_id"           # default sort: stable pagination by PK
     order_params: list = []
 
-    # ── Semantic search (non-guest only; guest lacks SELECT on embedding) ──
+    # ── Semantic search (non-guest only) ──────────────────────────────────────
+    # Guests have no SELECT privilege on the embedding column, so attempting
+    # the vector expression would raise a permissions error. Skip entirely.
     if q and not is_guest:
-        vec_floats = await embedder.encode(q)
+        vec_floats = await embedder.encode(q)   # encode query on thread executor
         vec_lit = embedder.vec_literal(vec_floats)
-        # %s in SELECT for similarity score
+        # Cosine similarity: 1 - cosine_distance. Rounded to 4 dp for display.
+        # vec_lit appears twice: once in SELECT (similarity score), once in
+        # ORDER BY (ANN sort). Both must be separate %s params in psycopg3.
         select_extra_sql = ", ROUND((1 - (r.embedding <=> %s::vector))::numeric, 4) AS similarity"
         select_extra_params = [vec_lit]
-        # %s in ORDER BY (second occurrence → second param in that position)
-        order_sql = "r.embedding <=> %s::vector"
+        order_sql = "r.embedding <=> %s::vector"   # ascending = closest first
         order_params = [vec_lit]
-        where_parts.append("r.embedding IS NOT NULL")
+        where_parts.append("r.embedding IS NOT NULL")  # skip un-embedded rows
 
     # ── Pantry ingredient matching ─────────────────────────────────────────────
+    # Count how many of the user-supplied ingredients each recipe uses, then
+    # join that count back so we can sort and expose it in the response.
+    # An INNER JOIN means only recipes that match at least one ingredient appear.
     if ingredients:
         names = [n.strip().lower() for n in ingredients.split(",") if n.strip()]
         if names:
-            # The %s for ingredient array is inside the JOIN subquery
             join_sql = """
                 JOIN (
                     SELECT ri.recipe_id, COUNT(*) AS match_count
@@ -101,10 +107,11 @@ async def search_recipes(
             """
             join_params = [names]
             select_extra_sql += ", pantry.match_count"
-            # Pantry sort takes priority over semantic (prepend)
+            # Pantry match count is the primary sort; semantic distance (if
+            # active) is used as a tiebreaker within the same match_count bucket.
             order_sql = f"pantry.match_count DESC, {order_sql}"
 
-    # ── Calorie / time filters ────────────────────────────────────────────────
+    # ── Scalar filters ────────────────────────────────────────────────────────
     if max_calories is not None:
         where_parts.append("r.calories <= %s")
         where_params.append(max_calories)
@@ -114,12 +121,12 @@ async def search_recipes(
 
     where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
-    # Build final SQL — %s appear in this order:
-    #   1. select_extra_params  (vector for similarity, if any)
-    #   2. join_params          (ingredient list, if any)
-    #   3. where_params         (calorie, minutes, if any)
-    #   4. order_params         (vector for ORDER BY, if any)
-    #   5. limit, offset
+    # Final param order matches left-to-right %s positions in the SQL string:
+    #   1. select_extra_params  — vector literal for similarity score (SELECT clause)
+    #   2. join_params          — ingredient name array (JOIN subquery)
+    #   3. where_params         — scalar bounds (WHERE clause)
+    #   4. order_params         — vector literal for ANN sort (ORDER BY clause)
+    #   5. limit, offset        — pagination (LIMIT / OFFSET)
     sql = f"""
         SELECT {col_list}{select_extra_sql}
         FROM   recipes r

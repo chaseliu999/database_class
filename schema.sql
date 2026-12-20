@@ -871,5 +871,69 @@ GRANT USAGE ON SEQUENCE public.users_user_id_seq TO culinary_admin;
 -- PostgreSQL database dump complete
 --
 
-\unrestrict OC3Xc9pvLxkWcId0x6rX1aY1lpy0c0nrn0atjcXv7n3OiCqpc0HYvbbbRN9JKvg
+
+-- ── pgvector extension + embedding column ────────────────────────────────────
+-- The embedding column and HNSW index are created by scripts/build_embeddings.py
+-- at ingestion time. They are included here for schema reference.
+--
+-- Requires: pgvector 0.8.7+  (brew install pgvector)
+--
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+ALTER TABLE public.recipes
+    ADD COLUMN IF NOT EXISTS embedding vector(384);
+
+-- HNSW index for approximate nearest-neighbor cosine similarity search.
+-- m=16 controls the number of connections per layer (higher = better recall, more memory).
+-- ef_construction=64 controls build-time search depth (higher = better index quality, slower build).
+CREATE INDEX IF NOT EXISTS recipes_embedding_hnsw_idx
+    ON public.recipes
+    USING hnsw (embedding vector_cosine_ops)
+    WITH (m = 16, ef_construction = 64);
+
+-- Grant SELECT on embedding to member, creator, admin.
+-- Guests intentionally receive no grant — this causes the semantic search
+-- branch to be skipped for guest requests (psycopg3 would raise a permission
+-- error if the backend attempted to read the column as guest).
+GRANT SELECT(embedding) ON TABLE public.recipes TO culinary_member;
+GRANT SELECT(embedding) ON TABLE public.recipes TO culinary_creator;
+GRANT SELECT(embedding) ON TABLE public.recipes TO culinary_admin;
+GRANT UPDATE(embedding) ON TABLE public.recipes TO culinary_admin;
+
+
+-- ── Apache AGE graph schema ───────────────────────────────────────────────────
+-- The property graph is built by scripts/build_graph.py using Apache AGE 1.8.0.
+-- The Cypher below is for documentation only; run build_graph.py to populate it.
+--
+-- Requires: Apache AGE 1.8.0+
+--
+-- Graph: culinary_graph
+--
+-- Vertex labels:
+--   (:Ingredient {id: bigint, name: text})
+--       One vertex per unique ingredient from the relational schema.
+--
+--   (:Recipe {id: bigint, title: text, visibility: text, calories: float})
+--       Subset of public recipes only.
+--
+-- Edge labels:
+--   (:Recipe)-[:USES {step_count: int}]->(:Ingredient)
+--       A recipe uses an ingredient. step_count is the number of steps
+--       in which that ingredient appears.
+--
+--   (:Ingredient)-[:CO_OCCURS {weight: int}]-(:Ingredient)
+--       Two ingredients appear together in at least 10 public recipes.
+--       weight = number of shared public recipes.
+--
+--   (:Ingredient)-[:SUBSTITUTES_FOR {similarity: float}]-(:Ingredient)
+--       Two ingredients share the same base word (first token of the name)
+--       and each appear in at least 20 recipes. similarity is a Jaccard-based
+--       heuristic score between 0 and 1.
+
+CREATE EXTENSION IF NOT EXISTS age;
+ALTER DATABASE culinary SET search_path = ag_catalog, public;
+
+-- To create the graph and load data, run:
+--   python3 scripts/build_graph.py
 

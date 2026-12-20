@@ -87,6 +87,51 @@ python3 -m pytest tests/test_api.py -v
 
 ---
 
+## Dataset Attributes
+
+Source: [Food.com Recipes and Interactions](https://www.kaggle.com/datasets/shuyangli94/food-com-recipes-and-user-interactions) — `RAW_recipes.csv`
+
+| CSV Column | Type | Description | Maps to |
+|------------|------|-------------|---------|
+| `id` | integer | Unique recipe identifier from Food.com | `recipes.recipe_id` |
+| `name` | string | Recipe title | `recipes.title` |
+| `contributor_id` | integer | Author's Food.com user ID | used to generate `users.user_id` |
+| `submitted` | date | Date recipe was submitted | `recipes.created_at` |
+| `minutes` | integer | Total preparation + cooking time in minutes | `recipes.minutes` |
+| `description` | string | Author-written description | `recipes.description` |
+| `ingredients` | JSON list | Ingredient names as a Python-formatted list | `ingredients` + `recipe_ingredients` tables |
+| `steps` | JSON list | Ordered preparation steps | `recipe_steps` table |
+| `tags` | JSON list | Community tags (e.g. "60-minutes-or-less", "vegetarian") | `tags` + `recipe_tags` tables |
+| `nutrition` | JSON list | `[calories, total_fat_pdv, sugar_pdv, sodium_pdv, protein_pdv, saturated_fat_pdv, carbohydrates_pdv]` — all as % daily value | `recipes` nutrition columns |
+
+Visibility (`public` / `private` / `draft`) is not in the original dataset. It is assigned deterministically during ingestion by `idx % 20`: rows 0–7 → public (40%), rows 8–18 → private (55%), row 19 → draft (5%).
+
+---
+
+## Database Extensions
+
+| Extension | Version | Purpose |
+|-----------|---------|---------|
+| **pgvector** | 0.8.7 | Adds the `vector` column type and HNSW / IVFFlat indexes for approximate nearest-neighbor search. Used to store 384-dimensional recipe embeddings and run cosine similarity queries at search time. |
+| **Apache AGE** | 1.8.0 | Adds a property graph layer on top of PostgreSQL. Used to store ingredient co-occurrence and substitution relationships and query them with Cypher. |
+
+### Installation (Homebrew / macOS)
+
+```bash
+# pgvector is available as a Homebrew formula
+brew install pgvector
+
+# Apache AGE must be built from source or installed via a compatible tap.
+# Confirm both are present before running build scripts:
+python3 scripts/verify_extensions.py
+```
+
+### Schema file
+
+`schema.sql` contains the full relational schema including tables, constraints, indexes, RLS policies, and column-level grants. The `embedding vector(384)` column and HNSW index are appended at the end — they are created by `build_embeddings.py` at ingestion time but are included in the schema file for reference.
+
+---
+
 ## Architecture
 
 ```
@@ -148,7 +193,7 @@ every query. Settings revert automatically at transaction end — zero pool leak
 ## Key Files
 
 ```
-project_db/
+culinary_project_submission/
 ├── scripts/
 │   ├── ingest_raw.py          ETL: 130k recipes → 8 PG tables
 │   ├── build_embeddings.py    all-MiniLM-L6-v2 → pgvector HNSW
