@@ -1,0 +1,38 @@
+# ── Culinary — Apache AGE graph service ───────────────────────────────────────
+#
+# This service runs PostgreSQL 16 + pgvector + Apache AGE on port 5433.
+# It is ONLY needed for the AGE ingredient-graph features.
+# All relational + pgvector work uses the native PG18 on port 5432.
+#
+# Usage:
+#   docker compose up -d          # start in background
+#   docker compose logs -f        # watch logs
+#   docker compose down           # stop (keeps volume)
+#   docker compose down -v        # stop + wipe data
+#
+# Connect:
+#   psql -h localhost -p 5433 -U culinary_user -d culinary
+# ─────────────────────────────────────────────────────────────────────────────
+
+services:
+  age_db:
+    build: .
+    container_name: culinary_age
+    restart: unless-stopped
+    ports:
+      - "5433:5432"
+    environment:
+      POSTGRES_DB:       culinary
+      POSTGRES_USER:     culinary_user
+      POSTGRES_PASSWORD: culinary_pass
+    volumes:
+      - culinary_age_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U culinary_user -d culinary"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  culinary_age_data:
+    driver: local

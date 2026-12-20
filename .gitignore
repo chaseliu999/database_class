@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+
+# Node
+node_modules/
+dist/
+.vite/
+
+# Data (large files — download separately from Kaggle)
+archive*/
+*.csv
+
+# OS
+.DS_Store

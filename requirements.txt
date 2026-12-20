@@ -1,0 +1,12 @@
+# Backend
+fastapi>=0.100.0
+uvicorn[standard]>=0.23.0
+psycopg[binary]>=3.1.0
+psycopg-pool>=3.1.0
+psycopg2-binary>=2.9.0  # AGE queries (LOAD 'age' is session-level)
+sentence-transformers>=2.2.0
+pydantic>=2.0.0
+
+# Tests
+pytest>=7.0.0
+httpx>=0.24.0
